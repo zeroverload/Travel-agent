@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智能出行 Agent 助手</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary: #4f46e5;
+            --primary-light: #818cf8;
+            --bg: #f8fafc;
+            --surface: #ffffff;
+            --text: #1e293b;
+            --text-secondary: #64748b;
+            --border: #e2e8f0;
+            --user-bubble: #4f46e5;
+            --ai-bubble: #f1f5f9;
+            --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Header */
+        .header {
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            padding: 16px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            box-shadow: var(--shadow);
+        }
+
+        .header-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .logo {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 20px;
+        }
+
+        .header-title h1 {
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        .header-title p {
+            font-size: 12px;
+            color: var(--text-secondary);
+        }
+
+        .header-right {
+            display: flex;
+            gap: 8px;
+        }
+
+        .btn-icon {
+            width: 36px;
+            height: 36px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            transition: all 0.2s;
+        }
+
+        .btn-icon:hover {
+            background: var(--bg);
+            border-color: var(--primary-light);
+        }
+
+        /* Main Chat Area */
+        .main {
+            flex: 1;
+            display: flex;
+            overflow: hidden;
+        }
+
+        /* Sidebar */
+        .sidebar {
+            width: 280px;
+            background: var(--surface);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            padding: 16px;
+        }
+
+        .sidebar h3 {
+            font-size: 13px;
+            color: var(--text-secondary);
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 12px;
+        }
+
+        .tool-list {
+            flex: 1;
+            overflow-y: auto;
+        }
+
+        .tool-item {
+            padding: 10px 12px;
+            border-radius: 8px;
+            margin-bottom: 6px;
+            background: var(--bg);
+            cursor: default;
+            transition: background 0.2s;
+        }
+
+        .tool-item:hover {
+            background: #eef2ff;
+        }
+
+        .tool-name {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--primary);
+        }
+
+        .tool-desc {
+            font-size: 11px;
+            color: var(--text-secondary);
+            margin-top: 4px;
+            line-height: 1.4;
+        }
+
+        .quick-actions {
+            margin-top: 16px;
+            padding-top: 16px;
+            border-top: 1px solid var(--border);
+        }
+
+        .quick-btn {
+            display: block;
+            width: 100%;
+            padding: 10px 12px;
+            margin-bottom: 6px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--surface);
+            text-align: left;
+            font-size: 13px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .quick-btn:hover {
+            border-color: var(--primary-light);
+            background: #eef2ff;
+        }
+
+        /* Chat Container */
+        .chat-container {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .messages {
+            flex: 1;
+            overflow-y: auto;
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .message {
+            display: flex;
+            gap: 12px;
+            max-width: 80%;
+            animation: fadeIn 0.3s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(8px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .message.user {
+            align-self: flex-end;
+            flex-direction: row-reverse;
+        }
+
+        .message-avatar {
+            width: 36px;
+            height: 36px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 16px;
+            flex-shrink: 0;
+        }
+
+        .message.user .message-avatar {
+            background: var(--user-bubble);
+            color: white;
+        }
+
+        .message.ai .message-avatar {
+            background: #e0e7ff;
+            color: var(--primary);
+        }
+
+        .message-bubble {
+            padding: 12px 16px;
+            border-radius: 16px;
+            font-size: 14px;
+            line-height: 1.6;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .message.user .message-bubble {
+            background: var(--user-bubble);
+            color: white;
+            border-bottom-right-radius: 4px;
+        }
+
+        .message.ai .message-bubble {
+            background: var(--ai-bubble);
+            color: var(--text);
+            border-bottom-left-radius: 4px;
+        }
+
+        /* Welcome */
+        .welcome {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 40px;
+            text-align: center;
+        }
+
+        .welcome-icon {
+            width: 80px;
+            height: 80px;
+            background: linear-gradient(135deg, var(--primary), var(--primary-light));
+            border-radius: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 36px;
+            margin-bottom: 20px;
+            box-shadow: 0 8px 24px rgba(79, 70, 229, 0.3);
+        }
+
+        .welcome h2 {
+            font-size: 24px;
+            margin-bottom: 8px;
+        }
+
+        .welcome p {
+            color: var(--text-secondary);
+            font-size: 15px;
+            max-width: 400px;
+            line-height: 1.6;
+        }
+
+        /* Input Area */
+        .input-area {
+            padding: 16px 24px;
+            background: var(--surface);
+            border-top: 1px solid var(--border);
+        }
+
+        .input-wrapper {
+            display: flex;
+            gap: 10px;
+            align-items: flex-end;
+            max-width: 800px;
+            margin: 0 auto;
+        }
+
+        .input-box {
+            flex: 1;
+            position: relative;
+        }
+
+        .input-box textarea {
+            width: 100%;
+            padding: 12px 16px;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            font-size: 14px;
+            font-family: inherit;
+            resize: none;
+            outline: none;
+            transition: border-color 0.2s;
+            min-height: 44px;
+            max-height: 120px;
+        }
+
+        .input-box textarea:focus {
+            border-color: var(--primary-light);
+            box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1);
+        }
+
+        .send-btn {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            border: none;
+            background: var(--primary);
+            color: white;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+            transition: all 0.2s;
+        }
+
+        .send-btn:hover {
+            background: var(--primary-light);
+            transform: scale(1.05);
+        }
+
+        .send-btn:disabled {
+            background: #cbd5e1;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        /* Loading indicator */
+        .typing-indicator {
+            display: flex;
+            gap: 4px;
+            padding: 8px 0;
+        }
+
+        .typing-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--primary-light);
+            animation: typing 1.4s infinite;
+        }
+
+        .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+        .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+        @keyframes typing {
+            0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+            30% { transform: translateY(-6px); opacity: 1; }
+        }
+
+        /* Status bar */
+        .status-bar {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 12px;
+            font-size: 12px;
+            color: var(--text-secondary);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #22c55e;
+        }
+
+        .status-dot.offline {
+            background: #ef4444;
+        }
+
+        /* Responsive */
+        @media (max-width: 768px) {
+            .sidebar { display: none; }
+            .message { max-width: 95%; }
+        }
+    </style>
+</head>
+<body>
+    <!-- Header -->
+    <div class="header">
+        <div class="header-left">
+            <div class="logo">🚗</div>
+            <div class="header-title">
+                <h1>智能出行 Agent</h1>
+                <p>基于 MCP + LangGraph</p>
+            </div>
+        </div>
+        <div class="header-right">
+            <button class="btn-icon" onclick="clearChat()" title="清空对话">🗑️</button>
+            <button class="btn-icon" onclick="toggleTheme()" title="切换主题">🌙</button>
+        </div>
+    </div>
+
+    <!-- Main -->
+    <div class="main">
+        <!-- Sidebar -->
+        <div class="sidebar">
+            <h3>🛠️ 可用工具</h3>
+            <div class="tool-list" id="toolList">
+                <div class="tool-item">
+                    <div class="tool-name">⏳ 加载中...</div>
+                </div>
+            </div>
+
+            <div class="quick-actions">
+                <h3>💡 快捷提问</h3>
+                <button class="quick-btn" onclick="quickAsk('北京今天天气怎么样？')">🌤 北京今天天气怎么样？</button>
+                <button class="quick-btn" onclick="quickAsk('查询上海的天气并保存到文件')">📁 查询上海天气并保存</button>
+                <button class="quick-btn" onclick="quickAsk('夏季出行有什么注意事项？')">☀️ 夏季出行注意事项</button>
+                <button class="quick-btn" onclick="quickAsk('帮我规划从北京到上海的出行建议')">🗺️ 北京到上海出行建议</button>
+            </div>
+        </div>
+
+        <!-- Chat -->
+        <div class="chat-container">
+            <div class="messages" id="messages">
+                <div class="welcome" id="welcome">
+                    <div class="welcome-icon">🚗</div>
+                    <h2>你好，我是智能出行助手</h2>
+                    <p>我可以帮你查询天气、保存出行计划、规划路线。试试问我一个问题吧！</p>
+                </div>
+            </div>
+
+            <!-- Input -->
+            <div class="input-area">
+                <div class="status-bar">
+                    <div class="status-dot" id="statusDot"></div>
+                    <span id="statusText">就绪</span>
+                </div>
+                <div class="input-wrapper">
+                    <div class="input-box">
+                        <textarea 
+                            id="userInput" 
+                            placeholder="输入你的问题..." 
+                            rows="1"
+                            onkeydown="handleKeyDown(event)"
+                            oninput="autoResize(this)"
+                        ></textarea>
+                    </div>
+                    <button class="send-btn" id="sendBtn" onclick="sendMessage()">➤</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ============================================================
+        // 配置
+        // ============================================================
+        const API_BASE = window.location.origin;
+        let threadId = 'web-' + Date.now();
+        let isLoading = false;
+
+        // ============================================================
+        // DOM 元素
+        // ============================================================
+        const messagesEl = document.getElementById('messages');
+        const welcomeEl = document.getElementById('welcome');
+        const inputEl = document.getElementById('userInput');
+        const sendBtn = document.getElementById('sendBtn');
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+        const toolListEl = document.getElementById('toolList');
+
+        // ============================================================
+        // 初始化
+        // ============================================================
+        async function init() {
+            // 检查服务状态
+            try {
+                const res = await fetch(`${API_BASE}/health`);
+                if (res.ok) {
+                    const data = await res.json();
+                    statusDot.className = 'status-dot';
+                    statusText.textContent = `已连接 · 模型: ${data.model} · ${data.tools_count} 个工具`;
+                }
+            } catch (e) {
+                statusDot.className = 'status-dot offline';
+                statusText.textContent = '服务未连接';
+            }
+
+            // 加载工具列表
+            try {
+                const res = await fetch(`${API_BASE}/tools`);
+                if (res.ok) {
+                    const tools = await res.json();
+                    renderTools(tools);
+                }
+            } catch (e) {
+                // ignore
+            }
+        }
+
+        function renderTools(tools) {
+            if (!tools.length) {
+                toolListEl.innerHTML = '<div class="tool-item"><div class="tool-name">暂无工具</div></div>';
+                return;
+            }
+            toolListEl.innerHTML = tools.map(t => `
+                <div class="tool-item">
+                    <div class="tool-name">🔧 ${t.name}</div>
+                    <div class="tool-desc">${t.description.substring(0, 80)}...</div>
+                </div>
+            `).join('');
+        }
+
+        // ============================================================
+        // 消息发送
+        // ============================================================
+        async function sendMessage() {
+            const content = inputEl.value.trim();
+            if (!content || isLoading) return;
+
+            // 隐藏欢迎页
+            if (welcomeEl) {
+                welcomeEl.style.display = 'none';
+            }
+
+            // 添加用户消息
+            appendMessage('user', content);
+            inputEl.value = '';
+            autoResize(inputEl);
+
+            // 显示加载状态
+            setLoading(true);
+
+            try {
+                const res = await fetch(`${API_BASE}/chat`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        message: content,
+                        thread_id: threadId,
+                    }),
+                });
+
+                if (!res.ok) {
+                    const err = await res.json();
+                    throw new Error(err.detail || '请求失败');
+                }
+
+                const data = await res.json();
+                appendMessage('ai', data.content);
+
+            } catch (e) {
+                appendMessage('ai', `❌ 请求出错: ${e.message}\n\n请确认后端服务是否正常运行（python api_server.py）`);
+            } finally {
+                setLoading(false);
+            }
+        }
+
+        // ============================================================
+        // UI 辅助
+        // ============================================================
+        function appendMessage(role, content) {
+            const msg = document.createElement('div');
+            msg.className = `message ${role}`;
+
+            const avatar = role === 'user' ? '🧑' : '🤖';
+            msg.innerHTML = `
+                <div class="message-avatar">${avatar}</div>
+                <div class="message-bubble">${escapeHtml(content)}</div>
+            `;
+
+            messagesEl.appendChild(msg);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        function appendTypingIndicator() {
+            const msg = document.createElement('div');
+            msg.className = 'message ai';
+            msg.id = 'typing-indicator';
+            msg.innerHTML = `
+                <div class="message-avatar">🤖</div>
+                <div class="message-bubble">
+                    <div class="typing-indicator">
+                        <div class="typing-dot"></div>
+                        <div class="typing-dot"></div>
+                        <div class="typing-dot"></div>
+                    </div>
+                </div>
+            `;
+            messagesEl.appendChild(msg);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        function removeTypingIndicator() {
+            const el = document.getElementById('typing-indicator');
+            if (el) el.remove();
+        }
+
+        function setLoading(loading) {
+            isLoading = loading;
+            sendBtn.disabled = loading;
+            if (loading) {
+                appendTypingIndicator();
+            } else {
+                removeTypingIndicator();
+            }
+        }
+
+        function quickAsk(question) {
+            inputEl.value = question;
+            sendMessage();
+        }
+
+        function clearChat() {
+            messagesEl.innerHTML = '';
+            if (welcomeEl) {
+                messagesEl.appendChild(welcomeEl);
+                welcomeEl.style.display = 'flex';
+            }
+            threadId = 'web-' + Date.now();
+        }
+
+        function handleKeyDown(e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        }
+
+        function autoResize(el) {
+            el.style.height = 'auto';
+            el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function toggleTheme() {
+            // 简易暗色主题切换（可扩展）
+            document.body.style.filter = 
+                document.body.style.filter === 'invert(0.9) hue-rotate(180deg)' 
+                    ? '' : 'invert(0.9) hue-rotate(180deg)';
+        }
+
+        // ============================================================
+        // 启动
+        // ============================================================
+        init();
+    </script>
+</body>
+</html>
