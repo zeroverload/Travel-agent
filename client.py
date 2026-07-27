@@ -63,8 +63,10 @@ async def run_chat_loop() -> None:
     print(f"   已配置 {len(server_names)} 个 MCP 服务器: {server_names}")
 
     # 3. 连接 MCP 服务器并获取工具
+    # MultiServerMCPClient 需要的是 {"server_name": {...}} 格式，去掉外层 mcpServers 包装
+    mcp_servers = servers_cfg.get("mcpServers", servers_cfg)
     print("🔌 正在连接 MCP 服务器...")
-    mcp_client = MultiServerMCPClient(servers_cfg)
+    mcp_client = MultiServerMCPClient(mcp_servers)
     tools = await mcp_client.get_tools()
     tool_names = [t.name for t in tools]
     print(f"🛠️  已加载 {len(tools)} 个工具: {tool_names}")

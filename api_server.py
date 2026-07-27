@@ -17,11 +17,14 @@ from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel, Field
 
 # LangChain / LangGraph
-from langchain_community.chat_models import ChatTongyi
+from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 from langchain_mcp_adapters.client import MultiServerMCPClient
+
+# DashScope OpenAI 兼容接口地址
+DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 # ============================================================
 # 全局配置
@@ -39,6 +42,7 @@ MODEL_NAME = os.getenv("MODEL", "qwen-plus")
 # 全局变量
 mcp_client: MultiServerMCPClient = None
 agent = None
+cached_tools: list = []  # 缓存已加载的工具列表
 
 
 class Configuration:
@@ -79,20 +83,48 @@ async def lifespan(app: FastAPI):
     else:
         print(f"🤖 使用模型: {MODEL_NAME}")
 
-    model = ChatTongyi(
+    model = ChatOpenAI(
         model=MODEL_NAME,
+        openai_api_key=DASHSCOPE_API_KEY if DASHSCOPE_API_KEY != "your_dashscope_api_key_here" else "EMPTY",
+        openai_api_base=DASHSCOPE_BASE_URL,
         streaming=False,
-        dashscope_api_key=DASHSCOPE_API_KEY if DASHSCOPE_API_KEY != "your_dashscope_api_key_here" else None,
     )
 
-    # 3. 连接 MCP 服务器并获取工具
+    # 3. 连接 MCP 服务器并获取工具（带容错）
     servers_cfg = Configuration.load_servers()
+    # MultiServerMCPClient 需要的是 {"server_name": {...}} 格式，去掉外层 mcpServers 包装
+    mcp_servers = servers_cfg.get("mcpServers", servers_cfg)
     print("🔌 正在连接 MCP 服务器...")
 
-    mcp_client = MultiServerMCPClient(servers_cfg)
-    tools = await mcp_client.get_tools()
-    tool_names = [t.name for t in tools]
-    print(f"🛠️  已加载 {len(tools)} 个工具: {tool_names}")
+    # 分离本地 STDIO 服务器和远程 SSE 服务器
+    stdio_servers = {k: v for k, v in mcp_servers.items() if v.get("transport") == "stdio"}
+    remote_servers = {k: v for k, v in mcp_servers.items() if v.get("transport") != "stdio"}
+
+    # 先连接本地服务器（稳定可靠）
+    tools = []
+    if stdio_servers:
+        print(f"   连接本地服务器: {list(stdio_servers.keys())}")
+        mcp_client = MultiServerMCPClient(stdio_servers)
+        tools = await mcp_client.get_tools()
+        print(f"   ✅ 本地工具: {[t.name for t in tools]}")
+
+    # 再尝试连接远程服务器（可能不可达，跳过失败）
+    if remote_servers:
+        for name, cfg in remote_servers.items():
+            try:
+                print(f"   尝试连接远程服务器 {name}...")
+                remote_client = MultiServerMCPClient({name: cfg})
+                remote_tools = await remote_client.get_tools()
+                tools.extend(remote_tools)
+                print(f"   ✅ {name}: 加载 {[t.name for t in remote_tools]}")
+            except Exception as e:
+                print(f"   ⚠️  {name} 连接失败，已跳过: {str(e)[:60]}")
+
+    if tools:
+        tool_names = [t.name for t in tools]
+        print(f"🛠️  共加载 {len(tools)} 个工具: {tool_names}")
+    else:
+        print("⚠️  警告: 未加载到任何工具，Agent 将只能进行普通对话")
 
     # 4. 创建 ReAct Agent（带记忆）
     checkpointer = MemorySaver()
@@ -109,8 +141,7 @@ async def lifespan(app: FastAPI):
 
     # 5. 清理资源
     print("🛑 正在关闭服务...")
-    if mcp_client:
-        await mcp_client.cleanup()
+    # langchain-mcp-adapters 0.1.0+ 无需显式清理
     print("👋 服务已关闭")
 
 

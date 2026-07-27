@@ -40,8 +40,9 @@ async def simple_query(question: str) -> str:
     prompt_file = PROJECT_DIR / "agent_prompts.txt"
     prompt = prompt_file.read_text(encoding="utf-8") if prompt_file.exists() else "你是智能助手，请用中文回复。"
 
-    # 连接 MCP 并获取工具
-    mcp_client = MultiServerMCPClient(servers_cfg)
+    # 连接 MCP 并获取工具（去掉外层 mcpServers 包装）
+    mcp_servers = servers_cfg.get("mcpServers", servers_cfg)
+    mcp_client = MultiServerMCPClient(mcp_servers)
     tools = await mcp_client.get_tools()
 
     # 初始化模型和 Agent
