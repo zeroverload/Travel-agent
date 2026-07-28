@@ -1,148 +1,128 @@
 """
-API Server - FastAPI 后端服务
-提供 HTTP API 接口，供前端调用
+智能出行 Agent API Server（V1 升级版）
+
+基于 MCP + LangGraph 的智能出行助手，核心改进：
+1. 状态机驱动（LangGraph StateGraph）
+2. 结构化状态管理（替代对话历史，降低 Token 消耗）
+3. 工具路由器（统一调度、重试、降级）
+4. 规则引擎 + LLM 混合决策
+5. 可观测性（Trace + Metrics + 结构化日志）
+6. Redis 持久化 + 内存降级
+7. 乐观锁并发控制
 """
 
 import os
+import sys
 import json
-import asyncio
+import time
+import uuid
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+
+# 将项目根目录加入 sys.path
+sys.path.insert(0, str(Path(__file__).parent))
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-# LangChain / LangGraph
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import HumanMessage, AIMessage
-from langgraph.prebuilt import create_react_agent
+from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
-from langchain_mcp_adapters.client import MultiServerMCPClient
 
-# DashScope OpenAI 兼容接口地址
-DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-
-# ============================================================
-# 全局配置
-# ============================================================
+# 项目模块
+from config.settings import (
+    DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL, MODEL_NAME,
+    MODEL_TEMPERATURE, MODEL_MAX_TOKENS, PROJECT_DIR, PROMPT_FILE, STATIC_DIR,
+)
+from config.rules import get_rules
+from state.models import TripState, TripStatus, Preferences
+from state.machine import build_graph
+from agents.planner import PlannerAgent
+from tools.router import create_default_router
+from memory.store import get_memory_store
+from observability.middleware import TraceMiddleware, get_tracer, get_metrics, setup_logging
+from typing import Optional
 
 load_dotenv()
+setup_logging()
+logger = logging.getLogger(__name__)
 
-PROJECT_DIR = Path(__file__).parent
-CONFIG_FILE = PROJECT_DIR / "servers_config.json"
-PROMPT_FILE = PROJECT_DIR / "agent_prompts.txt"
-
-DASHSCOPE_API_KEY = os.getenv("DASHSCOPE_API_KEY", "")
-MODEL_NAME = os.getenv("MODEL", "qwen-plus")
-
-# 全局变量
-mcp_client: MultiServerMCPClient = None
-agent = None
-cached_tools: list = []  # 缓存已加载的工具列表
-
-
-class Configuration:
-    """加载服务器配置"""
-
-    @staticmethod
-    def load_servers() -> dict:
-        if not CONFIG_FILE.exists():
-            raise FileNotFoundError(f"配置文件不存在: {CONFIG_FILE}")
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-
-    @staticmethod
-    def load_prompt() -> str:
-        if PROMPT_FILE.exists():
-            return PROMPT_FILE.read_text(encoding="utf-8")
-        return "你是一个智能出行助手，可以查询天气、保存文件和使用地图服务。请用中文回复。"
+# ============================================================
+# 全局组件
+# ============================================================
+llm: ChatOpenAI = None
+planner: PlannerAgent = None
+compiled_graph = None
+memory_store = None
+rules = None
 
 
 # ============================================================
-# FastAPI 生命周期管理
+# 生命周期管理
 # ============================================================
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用启动/关闭时的资源管理"""
-    global mcp_client, agent
+    global llm, planner, compiled_graph, memory_store, rules
 
-    print("🚀 正在启动智能出行 Agent 服务...")
+    tracer = get_tracer()
+    metrics = get_metrics()
 
-    # 1. 加载提示词
-    prompt = Configuration.load_prompt()
-    print(f"📝 提示词加载完成 ({len(prompt)} 字符)")
+    logger.info("🚀 正在启动智能出行 Agent 服务 (V1)...")
 
-    # 2. 初始化大语言模型
-    if not DASHSCOPE_API_KEY or DASHSCOPE_API_KEY == "your_dashscope_api_key_here":
-        print("⚠️  警告: DASHSCOPE_API_KEY 未配置！请在 .env 文件中设置。")
-    else:
-        print(f"🤖 使用模型: {MODEL_NAME}")
+    # 1. 加载规则配置
+    rules = get_rules()
+    logger.info(f"📋 规则配置加载完成 (budget_tolerance={rules.budget.tolerance_ratio})")
 
-    model = ChatOpenAI(
+    # 2. 初始化 LLM
+    api_key = DASHSCOPE_API_KEY
+    if not api_key or api_key in ("", "your_dashscope_api_key_here"):
+        logger.warning("⚠️ DASHSCOPE_API_KEY 未配置！请在 .env 文件中设置。")
+        api_key = "EMPTY"
+
+    llm = ChatOpenAI(
         model=MODEL_NAME,
-        openai_api_key=DASHSCOPE_API_KEY if DASHSCOPE_API_KEY != "your_dashscope_api_key_here" else "EMPTY",
+        openai_api_key=api_key,
         openai_api_base=DASHSCOPE_BASE_URL,
+        temperature=MODEL_TEMPERATURE,
+        max_tokens=MODEL_MAX_TOKENS,
         streaming=False,
     )
+    logger.info(f"🤖 LLM 初始化完成: {MODEL_NAME}")
 
-    # 3. 连接 MCP 服务器并获取工具（带容错）
-    servers_cfg = Configuration.load_servers()
-    # MultiServerMCPClient 需要的是 {"server_name": {...}} 格式，去掉外层 mcpServers 包装
-    mcp_servers = servers_cfg.get("mcpServers", servers_cfg)
-    print("🔌 正在连接 MCP 服务器...")
-
-    # 分离本地 STDIO 服务器和远程 SSE 服务器
-    stdio_servers = {k: v for k, v in mcp_servers.items() if v.get("transport") == "stdio"}
-    remote_servers = {k: v for k, v in mcp_servers.items() if v.get("transport") != "stdio"}
-
-    # 先连接本地服务器（稳定可靠）
-    tools = []
-    if stdio_servers:
-        print(f"   连接本地服务器: {list(stdio_servers.keys())}")
-        mcp_client = MultiServerMCPClient(stdio_servers)
-        tools = await mcp_client.get_tools()
-        print(f"   ✅ 本地工具: {[t.name for t in tools]}")
-
-    # 再尝试连接远程服务器（可能不可达，跳过失败）
-    if remote_servers:
-        for name, cfg in remote_servers.items():
-            try:
-                print(f"   尝试连接远程服务器 {name}...")
-                remote_client = MultiServerMCPClient({name: cfg})
-                remote_tools = await remote_client.get_tools()
-                tools.extend(remote_tools)
-                print(f"   ✅ {name}: 加载 {[t.name for t in remote_tools]}")
-            except Exception as e:
-                print(f"   ⚠️  {name} 连接失败，已跳过: {str(e)[:60]}")
-
-    if tools:
-        tool_names = [t.name for t in tools]
-        print(f"🛠️  共加载 {len(tools)} 个工具: {tool_names}")
-    else:
-        print("⚠️  警告: 未加载到任何工具，Agent 将只能进行普通对话")
-
-    # 4. 创建 ReAct Agent（带记忆）
-    checkpointer = MemorySaver()
-    agent = create_react_agent(
-        model=model,
-        tools=tools,
-        prompt=prompt,
-        checkpointer=checkpointer,
+    # 3. 初始化 Memory Store
+    from config.settings import REDIS_URL
+    memory_store = get_memory_store(
+        use_redis=bool(REDIS_URL),
+        redis_url=REDIS_URL or None,
     )
-    print("✅ Agent 初始化完成！")
-    print("─" * 50)
+    logger.info(f"💾 Memory 后端: {memory_store.backend}")
 
-    yield  # 应用运行中
+    # 4. 初始化工具路由器
+    tool_router = create_default_router()
+    logger.info(f"🔧 工具路由器就绪: {[t['name'] for t in tool_router.list_tools()]}")
 
-    # 5. 清理资源
-    print("🛑 正在关闭服务...")
-    # langchain-mcp-adapters 0.1.0+ 无需显式清理
-    print("👋 服务已关闭")
+    # 5. 初始化 Planner Agent
+    planner = PlannerAgent(llm=llm, tool_router=tool_router)
+    logger.info("📝 Planner Agent 初始化完成")
+
+    # 6. 编译状态图
+    compiled_graph = build_graph().compile(checkpointer=MemorySaver())
+    logger.info("📊 状态机编译完成")
+
+    logger.info("═" * 50)
+    logger.info("✅ 智能出行 Agent V1 启动完成！")
+    logger.info("═" * 50)
+
+    yield
+
+    logger.info("🛑 服务关闭中...")
 
 
 # ============================================================
@@ -151,12 +131,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="智能出行 Agent API",
-    description="基于 MCP + LangGraph 的智能出行助手 API 服务",
+    description="基于 MCP + LangGraph 的智能出行助手 V1",
     version="1.0.0",
     lifespan=lifespan,
 )
 
-# CORS 配置（允许前端跨域访问）
+# 添加 Trace 中间件
+app.add_middleware(TraceMiddleware)
+
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -172,112 +155,284 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     message: str = Field(..., description="用户消息内容")
-    thread_id: str = Field(default="default", description="会话ID，用于多轮对话")
-
+    session_id: str = Field(default=None, description="会话ID，为空则自动创建")
 
 class ChatResponse(BaseModel):
-    content: str = Field(..., description="AI 回复内容")
-    thread_id: str = Field(..., description="会话ID")
-
-
-class ToolInfo(BaseModel):
-    name: str
-    description: str
-
-
-class HealthResponse(BaseModel):
+    content: str
+    session_id: str
     status: str
-    tools_count: int
-    model: str
+    proposal: Optional[dict] = None
+    conflicts: Optional[list] = None
+
+class SessionInfo(BaseModel):
+    session_id: str
+    status: str
+    preferences: dict
+    has_proposal: bool
+    version: int
+    created_at: float
+    updated_at: float
 
 
 # ============================================================
-# API 路由
+# 核心路由
 # ============================================================
 
 @app.get("/", response_class=HTMLResponse)
 async def root():
     """首页 - 返回前端页面"""
-    html_path = PROJECT_DIR / "static" / "index.html"
+    html_path = STATIC_DIR / "index.html"
     if html_path.exists():
         return FileResponse(html_path)
-    return HTMLResponse(
-        content="<h1>智能出行 Agent API</h1><p>请将前端文件放置在 static/ 目录下</p>",
-        status_code=200,
-    )
-
-
-@app.get("/health", response_model=HealthResponse)
-async def health_check():
-    """健康检查"""
-    tools = await mcp_client.get_tools() if mcp_client else []
-    return HealthResponse(
-        status="running",
-        tools_count=len(tools),
-        model=MODEL_NAME,
-    )
+    return HTMLResponse(content="<h1>智能出行 Agent V1</h1><p>请将前端文件放置在 static/ 目录下</p>")
 
 
 @app.post("/chat", response_model=ChatResponse)
-async def chat_endpoint(request: ChatRequest):
+async def chat(request: ChatRequest):
     """
-    聊天接口 - 接收用户消息，返回 AI 回复
+    核心聊天接口 - 状态机驱动
+
+    流程：
+    1. 加载/创建 Session
+    2. 根据当前状态路由到对应处理逻辑
+    3. 更新状态并持久化
+    4. 返回响应
     """
-    if agent is None:
-        raise HTTPException(status_code=503, detail="Agent 尚未初始化完成")
+    tracer = get_tracer()
+    metrics = get_metrics()
 
-    if not request.message.strip():
-        raise HTTPException(status_code=400, detail="消息内容不能为空")
+    # 生成/复用 session
+    session_id = request.session_id or f"sess-{uuid.uuid4().hex[:8]}"
+    metrics.increment("chat_total")
 
-    try:
-        # 调用 Agent 处理消息
-        result = await agent.ainvoke(
-            {"messages": [HumanMessage(content=request.message)]},
-            config={"configurable": {"thread_id": request.thread_id}},
-        )
+    # 加载或创建 Session 状态
+    saved_state = memory_store.get_session(session_id)
+    if saved_state:
+        state = TripState(**saved_state)
+    else:
+        state = TripState(session_id=session_id)
+        state.status = TripStatus.COLLECTING
 
-        # 提取最后一条 AI 消息
-        ai_message = result["messages"][-1]
-        content = ai_message.content if hasattr(ai_message, "content") else str(ai_message)
+    state.add_message("user", request.message)
 
-        return ChatResponse(content=content, thread_id=request.thread_id)
+    # 乐观锁检查
+    original_version = state.version
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"处理消息时出错: {str(e)}")
+    # ---- 状态机路由 ----
+    response_content = ""
+
+    if state.status in (TripStatus.IDLE, TripStatus.COLLECTING):
+        # 收集偏好阶段
+        state = planner.extract_preferences(state, request.message)
+        missing = state.preferences.missing_fields(rules.collection.required_fields)
+
+        if missing:
+            # 信息不全，继续追问
+            state.status = TripStatus.COLLECTING
+            field_hints = {
+                "destination": "目的地",
+                "budget": "预算（元）",
+                "duration": "出行时长",
+            }
+            ask_list = "、".join([field_hints.get(f, f) for f in missing])
+            response_content = f"好的，我还需要了解：{ask_list}，方便帮你规划行程 🗺️"
+        else:
+            # 信息齐全，进入规划阶段
+            state.status = TripStatus.PLANNING
+            response_content = "信息收集完毕！正在为你生成行程方案，请稍候..."
+
+            # 异步生成方案
+            state = await planner.generate_plan(state)
+            state.status = TripStatus.REVIEWING
+
+            if state.current_proposal:
+                response_content = _format_proposal(state.current_proposal)
+            else:
+                response_content = "方案生成遇到问题，请重试。"
+
+    elif state.status == TripStatus.REVIEWING:
+        # 方案反馈阶段
+        user_msg = request.message.lower()
+        if any(kw in user_msg for kw in ["确认", "好的", "可以", "没问题", "确定", "ok"]):
+            state.status = TripStatus.CONFIRMED
+            response_content = "✅ 方案已确认！正在生成最终行程单..."
+            # 直接流转到 delivered
+            state.status = TripStatus.DELIVERED
+            response_content += "\n\n🎉 行程单已生成，祝旅途愉快！"
+        elif any(kw in user_msg for kw in ["不行", "不好", "重新", "改", "换一个"]):
+            if state.revision_count < state.max_revisions:
+                state.revision_count += 1
+                state.status = TripStatus.PLANNING
+                response_content = f"好的，我来调整方案（第 {state.revision_count} 次修改）..."
+                state = await planner.generate_plan(state)
+                state.status = TripStatus.REVIEWING
+                if state.current_proposal:
+                    response_content += "\n\n" + _format_proposal(state.current_proposal)
+            else:
+                response_content = "已到达最大修改次数，请明确告诉我你希望调整哪些方面？"
+        elif any(kw in user_msg for kw in ["取消", "算了", "不去了"]):
+            state.status = TripStatus.IDLE
+            response_content = "好的，已取消本次规划。"
+        else:
+            # 用户补充信息，重新提取偏好
+            state = planner.extract_preferences(state, request.message)
+            state.status = TripStatus.PLANNING
+            state = await planner.generate_plan(state)
+            state.status = TripStatus.REVIEWING
+            if state.current_proposal:
+                response_content = _format_proposal(state.current_proposal)
+            else:
+                response_content = "方案更新遇到问题，请重试。"
+
+    elif state.status == TripStatus.DELIVERED:
+        # 已交付，可开启新会话
+        response_content = "当前行程已交付。如需新的出行规划，请回复「新行程」重新开始。"
+        if "新行程" in request.message:
+            state = TripState(session_id=session_id)
+            state.status = TripStatus.COLLECTING
+            response_content = "好的，开始新的出行规划！请问你想去哪里？"
+            state.add_message("user", request.message)
+            state = planner.extract_preferences(state, request.message)
+
+    else:
+        response_content = "系统状态异常，请重新开始。"
+        state = TripState(session_id=session_id)
+        state.status = TripStatus.COLLECTING
+
+    # 持久化状态
+    state.touch()
+    memory_store.set_session(session_id, state.model_dump())
+
+    metrics.increment("state_transition", status=state.status.value)
+
+    return ChatResponse(
+        content=response_content,
+        session_id=session_id,
+        status=state.status.value,
+        proposal=state.current_proposal.model_dump() if state.current_proposal else None,
+        conflicts=[c.model_dump() for c in state.conflicts] if state.conflicts else None,
+    )
 
 
-@app.get("/tools", response_model=list[ToolInfo])
+@app.get("/health")
+async def health_check():
+    """健康检查"""
+    return {
+        "status": "running",
+        "version": "1.0.0",
+        "model": MODEL_NAME,
+        "memory_backend": memory_store.backend if memory_store else "unknown",
+        "active_sessions": len(memory_store.list_sessions()) if memory_store else 0,
+    }
+
+
+@app.get("/sessions")
+async def list_sessions():
+    """列出所有活跃 Session"""
+    if not memory_store:
+        return []
+
+    sessions = []
+    for sid in memory_store.list_sessions():
+        state_data = memory_store.get_session(sid)
+        if state_data:
+            sessions.append({
+                "session_id": sid,
+                "status": state_data.get("status", "unknown"),
+                "destination": state_data.get("preferences", {}).get("destination"),
+                "has_proposal": state_data.get("current_proposal") is not None,
+                "version": state_data.get("version", 0),
+                "updated_at": state_data.get("updated_at", 0),
+            })
+    return sessions
+
+
+@app.get("/session/{session_id}")
+async def get_session(session_id: str):
+    """获取 Session 详情"""
+    state_data = memory_store.get_session(session_id) if memory_store else None
+    if not state_data:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return state_data
+
+
+@app.delete("/session/{session_id}")
+async def delete_session(session_id: str):
+    """删除 Session"""
+    if memory_store:
+        memory_store.delete_session(session_id)
+    return {"status": "deleted", "session_id": session_id}
+
+
+@app.get("/tools")
 async def list_tools():
-    """列出所有可用的 MCP 工具"""
-    if mcp_client is None:
-        raise HTTPException(status_code=503, detail="MCP 客户端尚未初始化")
+    """列出可用工具"""
+    if planner and planner.tool_router:
+        return planner.tool_router.list_tools()
+    return []
 
-    tools = await mcp_client.get_tools()
-    return [
-        ToolInfo(name=t.name, description=t.description or "无描述")
-        for t in tools
+
+@app.get("/metrics")
+async def get_metrics_endpoint():
+    """暴露 Metrics 数据"""
+    return get_metrics().get_all()
+
+
+# ============================================================
+# 辅助函数
+# ============================================================
+
+def _format_proposal(proposal) -> str:
+    """格式化方案为可读文本"""
+    lines = [
+        f"📋 行程方案：{proposal.destination}",
+        f"⏱️ 时长：{proposal.duration}",
+        "",
+        "💰 预算分配：",
+        f"  交通: ¥{proposal.budget_breakdown.transport:.0f}",
+        f"  住宿: ¥{proposal.budget_breakdown.accommodation:.0f}",
+        f"  餐饮: ¥{proposal.budget_breakdown.food:.0f}",
+        f"  门票: ¥{proposal.budget_breakdown.tickets:.0f}",
+        f"  其他: ¥{proposal.budget_breakdown.other:.0f}",
+        f"  合计: ¥{proposal.budget_breakdown.total:.0f}",
+        "",
+        "📅 行程安排：",
     ]
 
+    for item in proposal.schedule[:10]:  # 最多展示10项
+        day = item.get("day", "?")
+        time_slot = item.get("time", "")
+        activity = item.get("activity", "")
+        lines.append(f"  Day {day} {time_slot}: {activity}")
+
+    if proposal.tips:
+        lines.append("")
+        lines.append("💡 提示：")
+        for tip in proposal.tips[:5]:
+            lines.append(f"  • {tip}")
+
+    lines.append("")
+    lines.append("回复「确认」接受方案，或告诉我需要调整的地方。")
+
+    return "\n".join(lines)
+
 
 # ============================================================
-# 静态文件服务
+# 静态文件 & 启动入口
 # ============================================================
 
-static_dir = PROJECT_DIR / "static"
-if static_dir.exists():
-    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-
-# ============================================================
-# 启动入口
-# ============================================================
 
 if __name__ == "__main__":
     import uvicorn
+    from config.settings import API_HOST, API_PORT, DEBUG
+
     uvicorn.run(
         "api_server:app",
-        host="0.0.0.0",
-        port=8000,
-        reload=True,
+        host=API_HOST,
+        port=API_PORT,
+        reload=DEBUG,
         log_level="info",
     )

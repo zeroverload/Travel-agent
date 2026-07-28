@@ -1,0 +1,52 @@
+# 业务规则配置（可热加载，无需改代码）
+
+# 预算规则
+budget:
+  # 预算容忍度：方案超预算 10% 以内视为可行
+  tolerance_ratio: 0.1
+  # 最低预算（元），低于此值直接拒绝
+  minimum_amount: 100
+  # 交通费用占比上限
+  transport_ratio_limit: 0.5
+
+# 协商规则（V2 使用，V1 预留）
+negotiation:
+  max_rounds: 5
+  round_timeout_sec: 30
+  # 共识阈值：所有维度 consensus=True 才算完全共识
+  consensus_threshold: 1.0
+
+# 超时规则
+timeout:
+  # 方案确认等待时间（分钟）
+  confirmation_timeout_min: 15
+  # Session 过期时间（小时）
+  session_ttl_hours: 24
+
+# 偏好收集规则
+collection:
+  # 必要字段（缺失则继续追问）
+  required_fields:
+    - destination
+    - budget
+    - duration
+  # 可选字段（缺失则使用默认值）
+  optional_fields:
+    - num_people
+    - preferences
+  # 默认值
+  defaults:
+    num_people: 1
+    preferences: []
+
+# 模型配置
+model:
+  name: "qwen-plus"
+  temperature: 0.7
+  max_tokens: 2000
+
+# 重试规则
+retry:
+  max_attempts: 3
+  base_delay_sec: 1
+  max_delay_sec: 10
