@@ -12,7 +12,7 @@ import time
 import uuid
 from enum import Enum
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class TripStatus(str, Enum):
@@ -34,6 +34,14 @@ class Preferences(BaseModel):
     budget: Optional[float] = None          # 预算（元）
     duration: Optional[str] = None          # 时长（如 "周末"、"3天"）
     num_people: int = 1                     # 人数
+
+    @field_validator("duration", mode="before")
+    @classmethod
+    def coerce_duration_to_str(cls, v):
+        """LLM 可能返回数字（如 2 代表2天），自动转为字符串"""
+        if v is not None and not isinstance(v, str):
+            return str(v)
+        return v
     preferences: List[str] = Field(default_factory=list)  # 偏好标签（美食/户外/文化等）
     constraints: List[str] = Field(default_factory=list)  # 约束（不去某地、不吃辣等）
 
@@ -89,6 +97,7 @@ class Proposal(BaseModel):
     activities: List[str] = Field(default_factory=list)           # 活动列表
     tips: List[str] = Field(default_factory=list)                 # 出行提示
     weather_summary: str = ""                                     # 天气概况
+    accommodation_recommendation: Dict[str, Any] = Field(default_factory=dict)  # 住宿推荐
     generated_at: float = Field(default_factory=time.time)        # 生成时间
 
 
@@ -117,7 +126,7 @@ class TripState(BaseModel):
     max_revisions: int = 3
 
     # 消息历史（仅保留最近几轮，控制 Token）
-    messages: List[Dict[str, str]] = Field(default_factory=list)
+    messages: List[Dict[str, Any]] = Field(default_factory=list)
     max_messages: int = 20  # 最多保留 20 条消息
 
     # 工具调用结果缓存
