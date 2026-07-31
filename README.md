@@ -1,62 +1,137 @@
-# 智能出行 Agent V1
+# 智能出行 Multi-Agent 系统 V2
 
-> 基于 MCP + LangGraph 的状态机驱动智能出行规划助手
+> MCP + LangGraph + 通义千问 + FastAPI | 多人协商版
 
-## 架构特点
+## 架构概览
 
-- **状态机驱动**：IDLE → COLLECTING → PLANNING → REVIEWING → CONFIRMED → DELIVERED
-- **结构化状态**：用 Pydantic Model 替代对话历史，Token 消耗 O(n²)→O(n)
-- **工具路由器**：统一工具注册/调度/重试/降级
-- **混合决策**：规则引擎（预算校验）+ LLM（方案生成）
-- **可观测性**：TraceID + 结构化日志 + Metrics
-- **Session 持久化**：Redis（主）+ 内存（降级）
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     Frontend (HTML/JS)                       │
+│  状态进度条 │ 多人参与者栏 │ 聊天窗口 │ 方案卡片 │ 邀请弹窗  │
+└────────────────────────┬────────────────────────────────────┘
+                         │ REST API (/chat, /join, /health)
+┌────────────────────────▼────────────────────────────────────┐
+│                    FastAPI Server (V2)                        │
+│                                                              │
+│  ┌──────────┐  ┌──────────────┐  ┌───────────────────────┐ │
+│  │ 状态机    │  │ 乐观锁检查    │  │ 确认超时管理(Redis)   │ │
+│  │(LangGraph)│  │(version字段) │  │(TTL + 轮询回调)       │ │
+│  └─────┬────┘  └──────┬───────┘  └───────────┬───────────┘ │
+│        │               │                      │              │
+│  ┌─────▼───────────────▼──────────────────────▼───────────┐ │
+│  │                    Agent Layer                          │ │
+│  │                                                         │ │
+│  │  ┌─────────────┐    ┌──────────────────────────────┐   │ │
+│  │  │ PlannerAgent │    │    CoordinatorAgent           │   │ │
+│  │  │ (单人规划)    │    │  (多人协商主导)               │   │ │
+│  │  │              │    │  ┌─────────────────────────┐  │   │ │
+│  │  │              │    │  │  UserAgent A (LLM评估)   │  │   │ │
+│  │  │              │    │  │  UserAgent B (LLM评估)   │  │   │ │
+│  │  │              │    │  │  UserAgent C (LLM评估)   │  │   │ │
+│  │  │              │    │  │  UserAgent D (LLM评估)   │  │   │ │
+│  │  │              │    │  └─────────────────────────┘  │   │ │
+│  │  └─────────────┘    └──────────────────────────────┘   │ │
+│  └─────────────────────────────────────────────────────────┘ │
+│                                                              │
+│  ┌────────────┐  ┌──────────────────┐  ┌────────────────┐  │
+│  │ ToolRouter  │  │ Memory Store     │  │ Observability  │  │
+│  │ (5个工具)   │  │ Redis + 内存降级 │  │ Trace+Metrics  │  │
+│  └────────────┘  └──────────────────┘  └────────────────┘  │
+│                                                              │
+│  ┌────────────────────────────────────────────────────────┐ │
+│  │          规则引擎 (YAML 配置, 热加载)                    │ │
+│  │  预算校验 │ 协商轮次控制 │ 共识阈值 │ 超时配置          │ │
+│  └────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## V2 核心特性
+
+| 特性 | 说明 |
+|------|------|
+| **Multi-Agent 协商** | 4 User Agent + 1 Coordinator，提案-反馈制 |
+| **结构化共识追踪** | 按维度（目的地/预算/时长/活动）追踪共识状态 |
+| **乐观锁** | version 字段强制并发控制，冲突返回 409 |
+| **Redis TTL 超时** | 确认阶段设超时，轮询检测自动关闭 |
+| **混合裁决** | 第一层规则引擎（硬约束过滤）+ 第二层 LLM（智能平衡） |
+| **Human-in-the-loop** | 硬约束冲突暴露给用户决策，不擅自妥协 |
+| **完整状态机** | 10 个状态节点，含协商/部分共识/超时状态 |
+| **可观测性** | TraceID 全链路 + 结构化日志 + Metrics API |
+
+## 状态机
+
+```
+IDLE → COLLECTING → NEGOTIATING ⇄ PARTIAL_CONSENSUS
+                       ↓
+               FULL_CONSENSUS → PLANNING → REVIEWING → CONFIRMED → DELIVERED
+                                                        ↓
+                                                    TIMEOUT
+```
 
 ## 快速开始
 
+### 1. 安装依赖
 ```bash
-# 1. 安装依赖
 pip install -r requirements.txt
+```
 
-# 2. 配置环境变量
-cp .env.example .env
-# 编辑 .env，填入 DASHSCOPE_API_KEY
+### 2. 配置 API Key
+编辑 `.env` 文件：
+```
+DASHSCOPE_API_KEY=your_key_here
+```
 
-# 3. 启动服务
+### 3. 启动服务
+```bash
 python api_server.py
 ```
+
+### 4. 访问
+浏览器打开 `http://localhost:8000`
+
+## API 接口
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/chat` | 核心聊天（支持多人） |
+| POST | `/join` | 新成员加入会话 |
+| GET | `/health` | 健康检查 |
+| GET | `/sessions` | 列出活跃会话 |
+| GET | `/tools` | 列出可用工具 |
+| GET | `/metrics` | 可观测性指标 |
 
 ## 项目结构
 
 ```
-├── api_server.py          # FastAPI 主服务（状态机驱动）
+├── api_server.py          # FastAPI 服务（V2 主入口）
 ├── config/
 │   ├── settings.py        # 应用配置
 │   ├── rules.py           # 规则加载器
-│   └── business_rules.yaml # 业务规则（可热加载）
+│   └── business_rules.yaml # 业务规则（热加载）
 ├── state/
-│   ├── models.py          # Pydantic 状态模型
+│   ├── models.py          # 状态模型（V2 多人支持）
 │   └── machine.py         # LangGraph 状态机
 ├── agents/
-│   └── planner.py         # Planner Agent（偏好提取 + 方案生成）
+│   ├── protocol.py        # Agent 通信协议
+│   ├── user_agent.py      # User Agent（独立评估）
+│   ├── coordinator.py     # Coordinator（协商管理）
+│   └── planner.py         # Planner（单人规划）
 ├── tools/
-│   └── router.py          # 工具路由器 + 内置工具
+│   └── router.py          # 工具路由器（15+城市数据）
 ├── memory/
-│   └── store.py           # Redis + 内存双模式存储
+│   └── store.py           # 存储层（Redis + 内存）
 ├── observability/
-│   └── middleware.py       # Trace + Metrics + 日志
-└── static/
-    └── index.html          # Web 前端
+│   └── middleware.py       # 可观测性（Trace + Metrics）
+├── static/
+│   └── index.html         # 前端（多人协商UI）
+└── .env                   # 环境变量配置
 ```
 
-## API
+## 面试亮点
 
-| 接口            | 方法   | 说明                   |
-| --------------- | ------ | ---------------------- |
-| `/chat`         | POST   | 核心聊天（状态机驱动） |
-| `/health`       | GET    | 健康检查               |
-| `/sessions`     | GET    | 列出活跃 Session       |
-| `/session/{id}` | GET    | Session 详情           |
-| `/session/{id}` | DELETE | 删除 Session           |
-| `/tools`        | GET    | 可用工具列表           |
-| `/metrics`      | GET    | 监控指标               |
-
+1. **为什么不用纯 LLM 做裁决？** → 规则+LLM 混合驱动，可解释、可控
+2. **Multi-Agent 是真协商还是伪协商？** → 提案-反馈制，结构化通信，非简单投票
+3. **Token 怎么控制？** → 结构化状态替代对话历史，O(n²)→O(n)
+4. **服务挂了怎么办？** → Redis 持久化 + 乐观锁 + 状态机可恢复
+5. **Human-in-the-loop 怎么设计？** → 硬约束冲突时暴露决策点，不擅自替用户决定
+6. **并发怎么处理？** → 乐观锁（version 字段），冲突时拒绝后提交者
