@@ -336,10 +336,11 @@ class CoordinatorAgent:
                     ))
                 # 目的地冲突
                 elif "destination" in fb.suggested_changes or "目的地" in fb.reason:
+                    dest_suggestion = fb.suggested_changes.get("destination") or "讨论其他目的地"
                     state.conflicts.append(ConflictInfo(
                         type="destination",
                         description=fb.reason,
-                        options=fb.suggested_changes.get("destination", "讨论其他目的地"),
+                        options=[dest_suggestion],
                         affected_users=[fb.user_id],
                     ))
 

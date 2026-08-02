@@ -20,6 +20,8 @@ class NegotiationRules(BaseModel):
     max_rounds: int = 5
     round_timeout_sec: int = 30
     consensus_threshold: float = 1.0
+    # 多人模式门槛：活跃参与者数量达到该值即进入多人协商流程
+    min_participants: int = 2
 
 
 class TimeoutRules(BaseModel):

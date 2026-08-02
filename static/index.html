@@ -463,6 +463,8 @@ async function doJoin() {
     const msg = document.getElementById('joinMessage').value.trim();
     if (!uid) { alert('请输入用户ID'); return; }
 
+    const btn = document.querySelector('#joinModal .btn-primary');
+    if (btn) btn.disabled = true;
     try {
         const res = await fetch(API + '/join', {
             method: 'POST',
@@ -470,11 +472,20 @@ async function doJoin() {
             body: JSON.stringify({ session_id: sessionId, user_id: uid, display_name: name, message: msg }),
         });
         const data = await res.json();
+        if (!res.ok) {
+            addMsg('system', '❌ 加入失败: ' + (data.detail || ('HTTP ' + res.status)));
+            return;
+        }
+        if (data.status) updateStepper(data.status);
         if (data.participants) updateParticipants(data.participants);
-        addMsg('system', data.content);
+        if (data.negotiation_summary) $negSummary.textContent = data.negotiation_summary;
+        if (data.proposal) addProposalCard(data.proposal);
+        addMsg('system', data.content || '加入成功');
         hideJoinModal();
     } catch (e) {
         addMsg('system', '❌ 加入失败: ' + e.message);
+    } finally {
+        if (btn) btn.disabled = false;
     }
 }
 

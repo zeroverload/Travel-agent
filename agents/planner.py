@@ -99,10 +99,14 @@ class PlannerAgent:
     # 偏好提取
     # ============================================================
 
-    def extract_preferences(self, state: TripState, user_message: str) -> TripState:
+    async def extract_preferences(self, state: TripState, user_message: str, user_id: str = "") -> TripState:
         """
         从用户消息中提取/更新偏好信息。
         使用 LLM 做意图解析，提取结构化字段。
+        
+        V2 增强：
+        - 支持 user_id 参数，多人模式下更新 individual 偏好
+        - async 方法，使用 ainvoke
         """
         prompt = f"""从以下用户消息中提取出行偏好信息。
 已有的偏好：{state.preferences.model_dump_json(ensure_ascii=False)}
@@ -119,7 +123,7 @@ class PlannerAgent:
 如果某个字段没有新信息，保持原值。只返回 JSON，不要其他内容。"""
 
         with self.tracer.span("extract_preferences") as span:
-            response = self.llm.invoke([
+            response = await self.llm.ainvoke([
                 SystemMessage(content="你是信息提取助手，只返回 JSON。"),
                 HumanMessage(content=prompt),
             ])
@@ -135,10 +139,21 @@ class PlannerAgent:
                 json_match = re.search(r'\{[\s\S]*\}', text)
                 if json_match:
                     parsed = json.loads(json_match.group())
-                    # 更新 state.preferences
-                    for key, value in parsed.items():
-                        if hasattr(state.preferences, key) and value is not None:
-                            setattr(state.preferences, key, value)
+                    
+                    # V2: 如果有 user_id 且该用户在参与者列表中，更新该用户的独立偏好
+                    if user_id and user_id in state.participants:
+                        user_pref = state.participants[user_id]
+                        for key, value in parsed.items():
+                            if hasattr(user_pref, key) and value is not None:
+                                setattr(user_pref, key, value)
+                        logger.info(f"用户 {user_id} 偏好更新: destination={user_pref.destination}, budget={user_pref.budget}")
+                    
+                    # 同时更新共享偏好（单人模式使用，或作为发起人偏好）
+                    if not user_id or user_id == state.initiator_id or user_id not in state.participants:
+                        for key, value in parsed.items():
+                            if hasattr(state.preferences, key) and value is not None:
+                                setattr(state.preferences, key, value)
+                    
                     logger.info(f"偏好更新: {state.preferences.model_dump()}")
             except Exception as e:
                 logger.warning(f"偏好解析失败: {e}，原始回复: {text[:200]}")
@@ -187,7 +202,7 @@ class PlannerAgent:
 3. schedule 中每个景点活动必须标注门票价格（从景点工具数据中获取）
 4. budget_breakdown 中 accommodation 和 tickets 必须根据工具数据合理估算，不能为 0"""
 
-            response = self.llm.invoke([
+            response = await self.llm.ainvoke([
                 SystemMessage(content=plan_prompt),
                 HumanMessage(content=user_prompt),
             ])

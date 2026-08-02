@@ -15,6 +15,8 @@ negotiation:
   round_timeout_sec: 30
   # 共识阈值：所有维度 consensus=True 才算完全共识
   consensus_threshold: 1.0
+  # 多人模式门槛：活跃参与者数量达到该值即进入多人协商流程
+  min_participants: 2
 
 # 超时规则
 timeout:

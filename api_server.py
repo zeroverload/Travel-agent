@@ -41,7 +41,7 @@ from config.settings import (
 from config.rules import get_rules
 from state.models import (
     TripState, TripStatus, Preferences, Proposal,
-    UserPreference, NegotiationFeedback, FeedbackType, ConflictInfo,
+    UserPreference, NegotiationFeedback, FeedbackType, ConflictInfo, ConsensusTracker,
 )
 from state.machine import build_graph
 from agents.planner import PlannerAgent
@@ -206,19 +206,18 @@ async def chat(request: ChatRequest):
     saved_state = memory_store.get_session(session_id)
     if saved_state:
         state = TripState(**saved_state)
+        # 乐观锁检查（仅对已有会话执行，新会话无需检查）
+        if request.version is not None and not state.check_version(request.version):
+            raise HTTPException(
+                status_code=409,
+                detail=f"版本冲突：服务器版本 {state.version}，客户端版本 {request.version}。请刷新页面。"
+            )
     else:
         state = TripState(session_id=session_id)
         state.status = TripStatus.COLLECTING
         state.initiator_id = user_id
         # 自动添加发起人为第一个参与者
         state.add_participant(user_id, display_name=f"用户{user_id[-4:]}")
-
-    # 乐观锁检查
-    if request.version is not None and not state.check_version(request.version):
-        raise HTTPException(
-            status_code=409,
-            detail=f"版本冲突：服务器版本 {state.version}，客户端版本 {request.version}。请刷新页面。"
-        )
 
     state.add_message("user", request.message, user_id=user_id)
 
@@ -425,37 +424,74 @@ async def chat(request: ChatRequest):
     )
 
 
+# 允许加入的状态：早期收集/协商阶段，以及"待确认/已共识"阶段（支持增量加入）
+_JOINABLE_STATUS = (
+    TripStatus.COLLECTING,
+    TripStatus.NEGOTIATING,
+    TripStatus.PARTIAL_CONSENSUS,
+    TripStatus.FULL_CONSENSUS,
+    TripStatus.REVIEWING,
+)
+
+
 @app.post("/join", response_model=ChatResponse)
 async def join_session(request: JoinRequest):
     """
     新参与者加入会话。
-    仅在 COLLECTING 或 NEGOTIATING 状态允许加入。
+
+    允许在 COLLECTING / NEGOTIATING / PARTIAL_CONSENSUS 阶段加入；
+    也允许在 FULL_CONSENSUS / REVIEWING（待确认）阶段增量加入——
+    此时会清掉旧方案、重置共识，并把新成员偏好纳入后重新协商。
     """
     saved_state = memory_store.get_session(request.session_id)
     if not saved_state:
-        raise HTTPException(status_code=404, detail="会话不存在")
+        raise HTTPException(status_code=404, detail="会话不存在，请先发起一次对话")
 
     state = TripState(**saved_state)
 
-    if state.status not in (TripStatus.COLLECTING, TripStatus.NEGOTIATING, TripStatus.PARTIAL_CONSENSUS):
+    if state.status not in _JOINABLE_STATUS:
         raise HTTPException(
             status_code=400,
-            detail=f"当前状态 {state.status.value} 不允许新成员加入"
+            detail=f"当前状态「{state.status.value}」不允许新成员加入，请先回复「新行程」重置会话"
         )
 
     if request.user_id in state.participants:
-        raise HTTPException(status_code=400, detail=f"用户 {request.user_id} 已加入")
+        raise HTTPException(status_code=400, detail=f"用户 {request.user_id} 已在会话中，无需重复加入")
 
-    # 添加参与者
+    # 添加参与者并提取初始偏好
     participant = state.add_participant(request.user_id, request.display_name)
     state.add_message("system", f"👋 {request.display_name or request.user_id} 加入了规划", request.user_id)
-
-    # 提取初始偏好
     if request.message:
         state = await planner.extract_preferences(state, request.message, request.user_id)
-        response_content = f"✅ {participant.display_name} 已加入！请描述你的出行偏好。"
+
+    # 待确认 / 已共识阶段加入 → 增量协商（纳入新成员后重新协商）
+    if state.status in (TripStatus.FULL_CONSENSUS, TripStatus.REVIEWING):
+        state.status = TripStatus.NEGOTIATING
+        state.current_proposal = None
+        state.consensus = ConsensusTracker()
+        state.confirmation_deadline = None
+
+        if request.message:
+            # 已带初始偏好：立即跑一轮协商，给即时反馈
+            state = await coordinator.run_negotiation_round(state)
+            if state.consensus.is_full_consensus:
+                state.status = TripStatus.FULL_CONSENSUS
+                response_content = f"✅ {participant.display_name} 已加入！已重新协商并达成完全共识，正在生成方案..."
+                state = await coordinator.generate_final_plan(state)
+                state.status = TripStatus.REVIEWING
+                if state.current_proposal:
+                    response_content += "\n\n" + _format_proposal(state.current_proposal)
+            else:
+                response_content = f"✅ {participant.display_name} 已加入！已重新协商并纳入你的偏好，继续协商中..."
+        else:
+            # 未带偏好：先回到协商态，等其发言后再协商
+            response_content = f"✅ {participant.display_name} 已加入！请描述你的出行偏好（目的地/预算/时长），协商将重新启动。"
     else:
-        response_content = f"✅ {participant.display_name} 已加入！请描述你的出行偏好（目的地/预算/时长/偏好）。"
+        response_content = (
+            f"✅ {participant.display_name} 已加入！"
+            + ("偏好已记录，可继续对话或等待其他人加入。" if request.message
+               else "请描述你的出行偏好（目的地/预算/时长/偏好）。")
+        )
 
     state.touch()
     memory_store.set_session(request.session_id, state.model_dump())
@@ -465,8 +501,10 @@ async def join_session(request: JoinRequest):
         session_id=request.session_id,
         user_id=request.user_id,
         status=state.status.value,
+        proposal=state.current_proposal.model_dump() if state.current_proposal else None,
         participants={uid: {"name": p.display_name, "active": p.is_active}
                       for uid, p in state.participants.items()},
+        negotiation_summary=state.get_negotiation_summary(),
         version=state.version,
     )
 
