@@ -1,0 +1,17 @@
+/* 全局基础样式 */
+page {
+  --primary: #1f6feb;
+  --bg: #f5f6f8;
+  --card: #ffffff;
+  --text: #1f2329;
+  --sub: #8a8f99;
+  --user-bubble: #1f6feb;
+  --ai-bubble: #ffffff;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+}
+
+view, text, input, button, scroll-view {
+  box-sizing: border-box;
+}

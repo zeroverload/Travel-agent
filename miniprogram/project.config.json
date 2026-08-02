@@ -1,0 +1,16 @@
+{
+  "description": "智能出行 Multi-Agent 微信小程序",
+  "miniprogramRoot": "./",
+  "projectname": "smart-travel-agent",
+  "appid": "wx14aa2539613601d1",
+  "setting": {
+    "urlCheck": true,
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true
+  },
+  "compileType": "miniprogram",
+  "libVersion": "latest",
+  "condition": {}
+}

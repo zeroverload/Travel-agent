@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>智能出行 Agent - V2 多人协商版</title>
+    <title>智能出行 Agent - V3 智能增强版</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         :root {
@@ -44,6 +44,18 @@
         .step.done .step-label { color: var(--success); }
         .step-line { width: 28px; height: 2px; background: var(--border); margin: 0 3px; flex-shrink: 0; transition: background .3s; }
         .step-line.done { background: var(--success); }
+
+        /* V3 Info bar */
+        .v3-info-bar { background: #f0fdf4; border-bottom: 1px solid #bbf7d0; padding: 6px 20px;
+                       display: flex; align-items: center; gap: 12px; flex-shrink: 0; font-size: 11px; flex-wrap: wrap; }
+        .v3-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 10px;
+                    font-size: 10px; font-weight: 600; }
+        .v3-badge.on { background: #dcfce7; color: #166534; }
+        .v3-badge.off { background: #f1f5f9; color: #94a3b8; }
+        .v3-badge.review-pass { background: #dcfce7; color: #166534; }
+        .v3-badge.review-fail { background: #fee2e2; color: #991b1b; }
+        .v3-badge.score { background: #e0e7ff; color: #4338ca; font-size: 11px; }
+        .v3-badge.memory { background: #fef3c7; color: #92400e; }
 
         /* Participants bar */
         .participants-bar { background: var(--surface); border-bottom: 1px solid var(--border);
@@ -194,7 +206,7 @@
         <div class="logo">✈️</div>
         <div class="header-title">
             <h1>智能出行 Agent</h1>
-            <p>Multi-Agent 协商版 · V2</p>
+            <p>V3 智能增强版 · Reflection + Reviewer + Evaluation</p>
         </div>
     </div>
     <div class="header-actions">
@@ -216,6 +228,18 @@
         <div class="step-line"></div>
         <div class="step" data-status="delivered"><div class="step-dot">5</div><span class="step-label">已完成</span></div>
     </div>
+</div>
+
+<!-- V3 Feature Status -->
+<div class="v3-info-bar" id="v3InfoBar">
+    <span class="v3-badge on" id="v3Reflection">🔍 自检</span>
+    <span class="v3-badge on" id="v3Reviewer">📋 审查</span>
+    <span class="v3-badge on" id="v3Evaluation">📊 评估</span>
+    <span class="v3-badge on" id="v3Memory">📚 长期记忆</span>
+    <span class="v3-badge on" id="v3Circuit">⚡ 熔断器</span>
+    <span class="v3-badge" id="v3ReviewResult" style="display:none"></span>
+    <span class="v3-badge score" id="v3Score" style="display:none"></span>
+    <span class="v3-badge memory" id="v3MemoryHint" style="display:none"></span>
 </div>
 
 <!-- Participants -->
@@ -277,10 +301,17 @@
 
 <script>
 const API = window.location.origin;
-let sessionId = 'web-' + Date.now();
-let userId = 'user-' + Math.random().toString(36).substr(2, 6);
-let clientVersion = 0;
+// 会话与版本号持久化到 sessionStorage，避免刷新后变成新对话
+let sessionId = sessionStorage.getItem('sta_session') || ('web-' + Date.now());
+let userId = sessionStorage.getItem('sta_user') || ('user-' + Math.random().toString(36).substr(2, 6));
+sessionStorage.setItem('sta_user', userId);
+let clientVersion = parseInt(sessionStorage.getItem('sta_version') || '0', 10) || 0;
 let busy = false;
+
+function persistSession() {
+    sessionStorage.setItem('sta_session', sessionId);
+    sessionStorage.setItem('sta_version', String(clientVersion));
+}
 
 const STEPS = ['collecting', 'negotiating', 'planning', 'reviewing', 'delivered'];
 const STEP_MAP = {
@@ -301,6 +332,11 @@ const $pList = document.getElementById('participantsList');
 const $negSummary = document.getElementById('negSummary');
 const $joinSessionId = document.getElementById('joinSessionId');
 
+// V3 elements
+const $v3Review = document.getElementById('v3ReviewResult');
+const $v3Score = document.getElementById('v3Score');
+const $v3MemHint = document.getElementById('v3MemoryHint');
+
 // Init
 (async function init() {
     try {
@@ -308,11 +344,24 @@ const $joinSessionId = document.getElementById('joinSessionId');
         if (r.ok) {
             const d = await r.json();
             $dot.className = 'status-dot';
-            $status.textContent = `已连接 · V2 · ${d.model || ''} · ${d.tools_count || 0} 工具`;
+            $status.textContent = `已连接 · V3 · ${d.model || ''} · ${d.tools_count || 0} 工具`;
+            // V3 feature status
+            if (d.v3_features) {
+                setV3Badge('v3Reflection', d.v3_features.reflection);
+                setV3Badge('v3Reviewer', d.v3_features.reviewer);
+                setV3Badge('v3Evaluation', d.v3_features.evaluation);
+                setV3Badge('v3Memory', d.v3_features.long_term_memory);
+                setV3Badge('v3Circuit', d.v3_features.circuit_breaker);
+            }
         } else { throw 0; }
     } catch { $dot.className = 'status-dot off'; $status.textContent = '服务未连接'; }
     updateParticipants({});
 })();
+
+function setV3Badge(id, active) {
+    const el = document.getElementById(id);
+    if (el) { el.className = active ? 'v3-badge on' : 'v3-badge off'; }
+}
 
 function updateStepper(status) {
     const idx = STEP_MAP[status] ?? 0;
@@ -340,12 +389,14 @@ function updateParticipants(participants) {
     $pList.innerHTML = html;
 }
 
-async function send() {
-    const txt = $input.value.trim();
-    if (!txt || busy) return;
-    $welcome && ($welcome.style.display = 'none');
-    addMsg('user', txt);
-    $input.value = ''; autoGrow($input);
+async function send(retry = false, presetText = null) {
+    const txt = (presetText !== null ? presetText : $input.value).trim();
+    if (!txt || (busy && !retry)) return;
+    if (!retry) {
+        $welcome && ($welcome.style.display = 'none');
+        addMsg('user', txt);
+        $input.value = ''; autoGrow($input);
+    }
     busy = true; $send.disabled = true;
     const typingEl = addTyping();
 
@@ -355,16 +406,38 @@ async function send() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ message: txt, session_id: sessionId, user_id: userId, version: clientVersion }),
         });
+
+        // 乐观锁冲突：自动同步服务器最新版本号并重试一次，不再要求破坏性刷新
         if (res.status === 409) {
-            const e = await res.json();
+            const e = await res.json().catch(() => ({}));
+            const detail = e.detail || {};
+            const sv = detail.server_version;
             typingEl.remove();
-            addMsg('ai', '⚠️ ' + (e.detail || '版本冲突，请刷新页面'));
+            if (sv !== undefined && sv !== null && !retry) {
+                clientVersion = sv;
+                persistSession();
+                addMsg('ai', '🔄 已同步最新状态，正在重试...');
+                return send(true, txt);
+            }
+            addMsg('ai', '⚠️ ' + (detail.message || detail || '版本冲突，请刷新页面'));
             return;
         }
+
+        // 会话已失效（如服务端重启）：自动开启新会话
+        if (res.status === 404) {
+            typingEl.remove();
+            sessionId = 'web-' + Date.now();
+            clientVersion = 0;
+            persistSession();
+            addMsg('ai', '🔄 会话已失效，已为你开启新的对话，请重新描述需求。');
+            return;
+        }
+
         if (!res.ok) { const e = await res.json().catch(()=>({})); throw new Error(e.detail || '请求失败'); }
         const data = await res.json();
         sessionId = data.session_id || sessionId;
         clientVersion = data.version || clientVersion;
+        persistSession();
         $joinSessionId.value = sessionId;
 
         typingEl.remove();
@@ -373,6 +446,25 @@ async function send() {
         if (data.proposal) addProposalCard(data.proposal);
         if (data.participants) updateParticipants(data.participants);
         if (data.negotiation_summary) $negSummary.textContent = data.negotiation_summary;
+
+        // V3: Update feature badges
+        if (data.review_approved !== undefined && data.review_approved !== false) {
+            $v3Review.style.display = 'inline-flex';
+            $v3Review.className = data.review_approved ? 'v3-badge review-pass' : 'v3-badge review-fail';
+            $v3Review.textContent = data.review_approved ? '✅ 审查通过' : '❌ 审查未通过';
+        }
+        if (data.evaluation_score) {
+            $v3Score.style.display = 'inline-flex';
+            $v3Score.textContent = `📊 ${data.evaluation_score}/10 (${data.evaluation_grade})`;
+        }
+        if (data.reflection_summary) {
+            const refBadge = document.getElementById('v3Reflection');
+            refBadge.textContent = `🔍 自检(${data.reflection_summary})`;
+        }
+        if (data.long_term_prefilled) {
+            $v3MemHint.style.display = 'inline-flex';
+            $v3MemHint.textContent = '📚 已参考历史偏好';
+        }
     } catch (e) {
         typingEl.remove();
         addMsg('ai', '❌ 请求出错：' + e.message);
@@ -448,6 +540,9 @@ function clearChat() {
     sessionId = 'web-' + Date.now();
     userId = 'user-' + Math.random().toString(36).substr(2, 6);
     clientVersion = 0;
+    sessionStorage.removeItem('sta_session');
+    sessionStorage.removeItem('sta_version');
+    sessionStorage.setItem('sta_user', userId);
     updateStepper('idle'); updateParticipants({}); $negSummary.textContent = '';
 }
 
@@ -476,6 +571,9 @@ async function doJoin() {
             addMsg('system', '❌ 加入失败: ' + (data.detail || ('HTTP ' + res.status)));
             return;
         }
+        // 关键修复：加入成功后同步服务器版本号，否则下一次 /chat 会因乐观锁版本不符而 409
+        clientVersion = data.version || clientVersion;
+        persistSession();
         if (data.status) updateStepper(data.status);
         if (data.participants) updateParticipants(data.participants);
         if (data.negotiation_summary) $negSummary.textContent = data.negotiation_summary;

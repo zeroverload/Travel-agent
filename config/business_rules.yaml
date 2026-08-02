@@ -1,42 +1,32 @@
-# 业务规则配置（可热加载，无需改代码）
+# 业务规则配置（V3，可热加载，无需改代码）
 
 # 预算规则
 budget:
-  # 预算容忍度：方案超预算 10% 以内视为可行
   tolerance_ratio: 0.1
-  # 最低预算（元），低于此值直接拒绝
   minimum_amount: 100
-  # 交通费用占比上限
   transport_ratio_limit: 0.5
 
-# 协商规则（V2 使用，V1 预留）
+# 协商规则
 negotiation:
   max_rounds: 5
   round_timeout_sec: 30
-  # 共识阈值：所有维度 consensus=True 才算完全共识
   consensus_threshold: 1.0
-  # 多人模式门槛：活跃参与者数量达到该值即进入多人协商流程
   min_participants: 2
 
 # 超时规则
 timeout:
-  # 方案确认等待时间（分钟）
   confirmation_timeout_min: 15
-  # Session 过期时间（小时）
   session_ttl_hours: 24
 
 # 偏好收集规则
 collection:
-  # 必要字段（缺失则继续追问）
   required_fields:
     - destination
     - budget
     - duration
-  # 可选字段（缺失则使用默认值）
   optional_fields:
     - num_people
     - preferences
-  # 默认值
   defaults:
     num_people: 1
     preferences: []
@@ -52,3 +42,43 @@ retry:
   max_attempts: 3
   base_delay_sec: 1
   max_delay_sec: 10
+
+# ============================================================
+# V3 新增规则
+# ============================================================
+
+# Reviewer Agent 审查规则
+reviewer:
+  enabled: true
+  approval_threshold: 6.0      # 方案通过分数阈值（0-10）
+  max_review_rounds: 2         # 最多审查轮次
+  llm_weight: 0.6              # LLM 评分权重
+  low_temperature: 0.3
+
+# Reflection / Self-Verification 规则
+reflection:
+  enabled: true
+  max_iterations: 3            # 最多自检迭代
+  auto_fix_enabled: true       # 允许自动修复
+  critical_blocks_delivery: true  # critical 问题阻止交付
+
+# 评估框架规则
+evaluation:
+  enabled: true
+  min_score_for_delivery: 5.0  # 最低可交付分数
+  rule_weight: 0.7             # 规则评分权重
+  llm_weight: 0.3              # LLM 评分权重
+
+# 长期记忆规则
+long_term_memory:
+  enabled: true
+  prefill_enabled: true        # 预填充用户偏好
+  drift_detection: true        # 检测偏好漂移
+  ttl_days: 30                 # 长期偏好 TTL
+
+# 熔断器规则
+circuit_breaker:
+  enabled: true
+  failure_threshold: 5         # 连续失败次数触发熔断
+  recovery_timeout_sec: 60     # 熔断恢复等待时间
+  half_open_max_calls: 2       # 半开状态最大测试调用

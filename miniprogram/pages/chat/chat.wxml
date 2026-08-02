@@ -1,0 +1,70 @@
+<view class="page">
+  <!-- 顶部状态条 -->
+  <view class="header">
+    <view class="title">智能出行 Agent</view>
+    <view class="stepper">
+      <block wx:for="{{steps}}" wx:key="*this" wx:for-item="step">
+        <view class="step {{index <= statusIndex ? 'active' : ''}}">{{step}}</view>
+        <view wx:if="{{index < steps.length - 1}}" class="step-line {{index < statusIndex ? 'active' : ''}}"></view>
+      </block>
+    </view>
+    <view class="status-text" wx:if="{{statusLabel}}">当前阶段：{{statusLabel}}</view>
+  </view>
+
+  <!-- 参与者 -->
+  <view class="participants" wx:if="{{participants.length}}">
+    <text class="label">参与者：</text>
+    <text class="p-chip" wx:for="{{participants}}" wx:key="uid">{{item.name}}{{item.active ? '' : '(离线)'}}</text>
+  </view>
+
+  <!-- 协商摘要 -->
+  <view class="neg" wx:if="{{negSummary}}">🤝 {{negSummary}}</view>
+
+  <!-- V3 徽章 -->
+  <view class="v3-badges" wx:if="{{v3Review.show || v3Score.show || v3Mem.show}}">
+    <text class="badge {{v3Review.pass ? 'pass' : 'fail'}}" wx:if="{{v3Review.show}}">{{v3Review.text}}</text>
+    <text class="badge" wx:if="{{v3Score.show}}">{{v3Score.text}}</text>
+    <text class="badge mem" wx:if="{{v3Mem.show}}">{{v3Mem.text}}</text>
+  </view>
+
+  <!-- 消息列表 -->
+  <scroll-view class="messages" scroll-y scroll-with-animation scroll-into-view="{{bottomId}}">
+    <view class="msg {{item.role}}" wx:for="{{messages}}" wx:key="index">
+      <view class="bubble">{{item.content}}</view>
+    </view>
+    <view id="bottomAnchor"></view>
+  </scroll-view>
+
+  <!-- 方案卡 -->
+  <view class="proposal" wx:if="{{proposalVisible && proposalText}}">
+    <view class="proposal-title">📋 出行方案</view>
+    <view class="proposal-body">
+      <text class="proposal-text" user-select="{{true}}">{{proposalText}}</text>
+    </view>
+  </view>
+
+  <!-- 输入区 -->
+  <view class="input-bar">
+    <input class="input" value="{{inputValue}}" bindinput="onInput"
+           placeholder="如：去云南玩，从北京出发，2天，800元"
+           confirm-type="send" bindconfirm="send" />
+    <button class="btn-send" bindtap="send" disabled="{{busy}}">发送</button>
+  </view>
+
+  <!-- 底部操作 -->
+  <view class="actions">
+    <button class="btn-share" open-type="share">👥 邀请好友</button>
+    <button class="btn-clear" bindtap="clearChat">🗑 新对话</button>
+  </view>
+
+  <!-- 加入弹窗 -->
+  <view class="modal-mask" wx:if="{{joinVisible}}" bindtap="closeJoin">
+    <view class="modal" catchtap="noop">
+      <view class="modal-title">加入行程规划</view>
+      <input class="modal-input" placeholder="你的昵称" value="{{joinName}}" bindinput="onJoinName" />
+      <input class="modal-input" placeholder="你的偏好（可选），如：喜欢美食、预算紧" value="{{joinMsg}}" bindinput="onJoinMsg" />
+      <button class="modal-btn" bindtap="confirmJoin" disabled="{{busy}}">确认加入</button>
+      <button class="modal-btn cancel" bindtap="closeJoin">取消</button>
+    </view>
+  </view>
+</view>

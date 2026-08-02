@@ -1,12 +1,11 @@
 """
-状态模型定义（V2）
-支持多人协商的结构化状态模型。
+状态模型定义（V3）
+支持多人协商 + Reflection + Reviewer + Evaluation 的结构化状态模型。
 
-V2 新增：
-- UserPreference: 每个参与者的独立偏好
-- NegotiationRound: 每轮协商记录
-- ConsensusTracker: 共识追踪器
-- 乐观锁版本号强制执行
+V3 新增：
+- ReviewRecord: Reviewer 审查记录
+- EvaluationRecord: 方案评估记录
+- ReflectionLog: 自检日志
 """
 
 import time
@@ -32,15 +31,16 @@ class TripStatus(str, Enum):
 
 class FeedbackType(str, Enum):
     """协商反馈类型"""
-    SUPPORT = "support"         # 支持
-    OBJECT = "object"           # 反对
-    MODIFY = "modify"           # 修改建议
-    ABSTAIN = "abstain"         # 弃权
+    SUPPORT = "support"
+    OBJECT = "object"
+    MODIFY = "modify"
+    ABSTAIN = "abstain"
 
 
 class Preferences(BaseModel):
     """用户偏好（结构化收集）- 发起人/单人模式使用"""
     destination: Optional[str] = None
+    origin: Optional[str] = None            # 出发地（城市名），用于估算交通费用
     budget: Optional[float] = None
     duration: Optional[str] = None
     num_people: int = 1
@@ -72,18 +72,17 @@ class Preferences(BaseModel):
 
 class UserPreference(BaseModel):
     """单个参与者的偏好（V2 多人协商）"""
-    user_id: str                                    # 用户标识（如 "A", "B", "C", "D"）
-    display_name: str = ""                          # 显示名
+    user_id: str
+    display_name: str = ""
     destination: Optional[str] = None
     budget: Optional[float] = None
     duration: Optional[str] = None
-    preferences: List[str] = Field(default_factory=list)  # 偏好标签
-    constraints: List[str] = Field(default_factory=list)  # 约束
+    preferences: List[str] = Field(default_factory=list)
+    constraints: List[str] = Field(default_factory=list)
     joined_at: float = Field(default_factory=time.time)
-    is_active: bool = True                          # 是否活跃（超时未加入=false）
+    is_active: bool = True
 
     def merge_to_preferences(self) -> Preferences:
-        """将多人偏好合并为统一 Preferences（取交集/平均）"""
         return Preferences(
             destination=self.destination,
             budget=self.budget,
@@ -97,21 +96,21 @@ class NegotiationFeedback(BaseModel):
     """单个 User Agent 的反馈"""
     user_id: str
     feedback_type: FeedbackType
-    reason: str = ""                    # 反馈理由
-    suggested_changes: Dict[str, Any] = Field(default_factory=dict)  # 修改建议
+    reason: str = ""
+    suggested_changes: Dict[str, Any] = Field(default_factory=dict)
 
 
 class NegotiationRound(BaseModel):
     """单轮协商记录"""
     round_number: int
-    proposal: Dict[str, Any] = Field(default_factory=dict)  # 本轮提案
-    feedbacks: Dict[str, NegotiationFeedback] = Field(default_factory=dict)  # user_id -> feedback
+    proposal: Dict[str, Any] = Field(default_factory=dict)
+    feedbacks: Dict[str, NegotiationFeedback] = Field(default_factory=dict)
     started_at: float = Field(default_factory=time.time)
     completed_at: Optional[float] = None
 
 
 class ConsensusTracker(BaseModel):
-    """共识追踪器 - 按维度追踪共识状态"""
+    """共识追踪器"""
     destination: bool = False
     budget: bool = False
     duration: bool = False
@@ -167,36 +166,76 @@ class Proposal(BaseModel):
     weather_summary: str = ""
     accommodation_recommendation: Dict[str, Any] = Field(default_factory=dict)
     generated_at: float = Field(default_factory=time.time)
-    # V2: 记录方案被哪些用户支持
     supported_by: List[str] = Field(default_factory=list)
     opposed_by: List[str] = Field(default_factory=list)
 
 
 class ConflictInfo(BaseModel):
     """冲突信息（Human-in-the-loop）"""
-    type: str = ""            # "budget" | "schedule" | "preference" | "destination"
+    type: str = ""
     description: str = ""
     options: List[str] = Field(default_factory=list)
     affected_users: List[str] = Field(default_factory=list)
 
 
+# ============================================================
+# V3 新增模型
+# ============================================================
+
+class VerificationIssue(BaseModel):
+    """自检发现的问题"""
+    issue_type: str = ""           # budget/destination/duration/data/logic/empty
+    description: str = ""
+    severity: str = "info"         # critical/warning/info
+    auto_fixable: bool = False
+
+
+class ReflectionRecord(BaseModel):
+    """单次 Reflection 记录"""
+    iteration: int = 1
+    passed: bool = False
+    issues: List[VerificationIssue] = Field(default_factory=list)
+    auto_fixes_applied: int = 0
+    timestamp: float = Field(default_factory=time.time)
+
+
+class ReviewRecord(BaseModel):
+    """Reviewer 审查记录"""
+    approved: bool = False
+    overall_score: float = 0.0
+    strengths: List[str] = Field(default_factory=list)
+    weaknesses: List[str] = Field(default_factory=list)
+    suggestions: List[str] = Field(default_factory=list)
+    critical_issues: List[str] = Field(default_factory=list)
+    review_time: float = Field(default_factory=time.time)
+
+
+class EvaluationRecord(BaseModel):
+    """方案评估记录"""
+    total_score: float = 0.0
+    grade: str = ""
+    dimensions: Dict[str, float] = Field(default_factory=dict)
+    llm_feedback: Dict[str, Any] = Field(default_factory=dict)
+    evaluated_at: float = Field(default_factory=time.time)
+
+
 class TripState(BaseModel):
     """
-    核心状态模型 V2
-    支持多人协商的完整状态机。
+    核心状态模型 V3
+    支持多人协商 + Reflection + Reviewer + Evaluation
     """
     # 会话标识
     session_id: str = Field(default_factory=lambda: str(uuid.uuid4())[:8])
     status: TripStatus = TripStatus.IDLE
 
-    # 单人偏好（V1 兼容，单人模式使用）
+    # 单人偏好
     preferences: Preferences = Field(default_factory=Preferences)
 
-    # 多人参与者（V2）
-    participants: Dict[str, UserPreference] = Field(default_factory=dict)  # user_id -> UserPreference
-    initiator_id: str = ""  # 发起人 user_id
+    # 多人参与者
+    participants: Dict[str, UserPreference] = Field(default_factory=dict)
+    initiator_id: str = ""
 
-    # 协商（V2）
+    # 协商
     negotiation_rounds: List[NegotiationRound] = Field(default_factory=list)
     current_round: int = 0
     consensus: ConsensusTracker = Field(default_factory=ConsensusTracker)
@@ -229,6 +268,14 @@ class TripState(BaseModel):
     # 追踪
     trace_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
 
+    # V3: Reflection + Review + Evaluation
+    reflection_records: List[ReflectionRecord] = Field(default_factory=list)
+    review_records: List[ReviewRecord] = Field(default_factory=list)
+    evaluation_record: Optional[EvaluationRecord] = None
+    reflection_iterations: int = 0          # 当前 reflection 迭代次数
+    review_approved: bool = False            # 是否已通过 review
+    prompt_version_used: str = ""            # 使用的 prompt 版本
+
     def touch(self):
         self.updated_at = time.time()
         self.version += 1
@@ -244,6 +291,8 @@ class TripState(BaseModel):
 
     def get_context_summary(self) -> str:
         parts = [f"状态: {self.status.value}"]
+        if self.preferences.origin:
+            parts.append(f"出发地: {self.preferences.origin}")
         if self.preferences.destination:
             parts.append(f"目的地: {self.preferences.destination}")
         if self.preferences.budget:
@@ -263,10 +312,13 @@ class TripState(BaseModel):
             parts.append(f"共识维度: {self.consensus.consensus_dimensions}")
         if self.conflicts:
             parts.append(f"待解决冲突: {len(self.conflicts)}")
+        if self.review_approved:
+            parts.append("✅ 已通过独立审查")
+        if self.evaluation_record:
+            parts.append(f"方案评分: {self.evaluation_record.total_score:.1f}/10 ({self.evaluation_record.grade})")
         return " | ".join(parts)
 
     def get_negotiation_summary(self) -> str:
-        """生成协商状态摘要"""
         if not self.negotiation_rounds:
             return "尚未开始协商"
         last_round = self.negotiation_rounds[-1]
@@ -276,11 +328,9 @@ class TripState(BaseModel):
         return f"第{last_round.round_number}轮: {supports}支持/{objects}反对/{modifies}修改建议"
 
     def check_version(self, expected_version: int) -> bool:
-        """乐观锁检查"""
         return self.version == expected_version
 
     def add_participant(self, user_id: str, display_name: str = "") -> UserPreference:
-        """添加参与者"""
         if user_id not in self.participants:
             pref = UserPreference(user_id=user_id, display_name=display_name or user_id)
             self.participants[user_id] = pref
@@ -289,5 +339,12 @@ class TripState(BaseModel):
         return self.participants[user_id]
 
     def get_active_participants(self) -> List[UserPreference]:
-        """获取活跃参与者"""
         return [p for p in self.participants.values() if p.is_active]
+
+    def add_reflection_record(self, record: ReflectionRecord):
+        self.reflection_records.append(record)
+        self.reflection_iterations = record.iteration
+
+    def add_review_record(self, record: ReviewRecord):
+        self.review_records.append(record)
+        self.review_approved = record.approved
